@@ -5,9 +5,21 @@ from dataclasses import dataclass, field
 # fixture. Nothing needs listing here; these labels only shorten the names of the big competitions.
 SHORT_LABELS = {
     "eng.1": "Premier League", "eng.2": "Championship", "eng.3": "League One", "eng.4": "League Two", "eng.5": "National League",
-    "esp.1": "La Liga", "ita.1": "Serie A", "ger.1": "Bundesliga", "fra.1": "Ligue 1", "uefa.champions": "Champions League",
-    "uefa.europa": "Europa League", "uefa.europa.conf": "Conference League",
+    "esp.1": "La Liga", "ita.1": "Serie A", "ger.1": "Bundesliga", "fra.1": "Ligue 1", "ned.1": "Eredivisie", "por.1": "Primeira Liga",
+    "tur.1": "Super Lig", "usa.1": "MLS", "mex.1": "Liga MX", "bra.1": "Brasileirao", "arg.1": "Liga Profesional (Argentina)",
+    "uefa.champions": "Champions League", "uefa.europa": "Europa League", "uefa.europa.conf": "Conference League",
+    "eng.fa": "FA Cup", "eng.league_cup": "Carabao Cup", "esp.copa_del_rey": "Copa del Rey", "ita.coppa_italia": "Coppa Italia",
+    "ger.dfb_pokal": "DFB-Pokal", "fra.coupe_de_france": "Coupe de France", "conmebol.libertadores": "Copa Libertadores",
+    "conmebol.sudamericana": "Copa Sudamericana", "fifa.world": "World Cup", "uefa.euro": "Euros", "uefa.nations": "Nations League",
+    "caf.nations": "Africa Cup of Nations", "conmebol.america": "Copa America", "fifa.cwc": "Club World Cup",
 }
+# The competitions most people look for first. They are listed at the top of the Matches tab with their next
+# fixture, sorted first in every list, and offered as one "Top leagues" filter. Everything else is still covered.
+TOP_LEAGUES = ["eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "uefa.champions", "uefa.europa", "uefa.europa.conf",
+               "ned.1", "por.1", "tur.1", "bel.1", "sco.1", "eng.2", "ksa.1", "usa.1", "mex.1", "bra.1", "arg.1",
+               "eng.fa", "eng.league_cup", "esp.copa_del_rey", "ita.coppa_italia", "ger.dfb_pokal", "fra.coupe_de_france",
+               "conmebol.libertadores", "conmebol.sudamericana", "fifa.world", "uefa.euro", "uefa.nations", "caf.nations",
+               "conmebol.america", "fifa.cwc"]
 POLYMARKET_SOCCER_TAG = "100350"
 
 
@@ -57,7 +69,7 @@ class Settings:
     betting: BettingConfig = field(default_factory=BettingConfig)
     db_path: str = "data/soccer_analyst.sqlite"
     lookback_days: int = 240            # results kept for ratings (covers Aug-May and calendar-year leagues alike)
-    lookahead_days: int = 6             # fixtures shown and simulated
+    lookahead_days: int = 14            # fixtures shown and simulated (long enough to span the winter break)
     market_days: int = 4                # Polymarket window (its feed is heavy: about 10 MB a page)
     recheck_days: int = 2               # past days re-fetched every run (late results, corrections)
     max_days_per_run: int = 90          # back-fill day-requests per run; one request covers every league

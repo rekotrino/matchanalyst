@@ -124,7 +124,7 @@ def test_end_to_end():
         pipeline.update(st, max_summaries=500, log=quiet)
         pipeline.analyze(st, log=quiet)
         assert len(st.pick_history()) == n_picks
-        assert w.calls["days"] - before["days"] <= 10 and w.calls["summaries"] == before["summaries"] and w.calls["rosters"] == before["rosters"]
+        assert w.calls["days"] - before["days"] <= 20 and w.calls["summaries"] == before["summaries"] and w.calls["rosters"] == before["rosters"]
         payload = build_payload(st)
         assert payload["sport"] == "soccer" and len(payload["games"]) == 13 and payload["n_priced"] == 13 and len(payload["leagues"]) == 2
         assert all(g["pred"]["p_draw"] > 0.1 and g["sim"]["scores"] for g in payload["games"])

@@ -5,13 +5,14 @@ import json
 from datetime import datetime
 
 from .analyst import players as pl
-from .config import SETTINGS
+from .config import SETTINGS, SHORT_LABELS, TOP_LEAGUES
 from .ingest.espn import ET
 from .model import p_btts, p_cover, p_total_over
 from .pipeline import analyze_game, backfill_left, build_context, league_label, performance, team_rotation, upcoming
 from .scanner import select_daily
 from .storage import Store
 
+TOP_SET = set(TOP_LEAGUES)
 STAT_NAMES = {"g": "Goals", "a": "Assists", "sh": "Shots", "sot": "Shots on target", "min": "Minutes"}
 
 
@@ -109,7 +110,7 @@ def build_payload(store: Store, days_ahead=None):
         full = r["full"]
         games.append({
             "game": dict(g, league_label=lg_label), "home_name": names.get(home, home), "away_name": names.get(away, away),
-            "league_label": lg_label, "priced": full,
+            "league_label": lg_label, "priced": full, "top": g["league"] in TOP_SET,
             "pred": _clean({"exp_home_pts": pred["exp_home"], "exp_away_pts": pred["exp_away"], "exp_margin": pred["exp_home"] - pred["exp_away"],
                             "exp_total": pred["exp_total"], "p_home_win": pred["p_home"], "p_draw": pred["p_draw"], "p_away": pred["p_away"],
                             "anchor_weight": pred["anchor_weight"],
@@ -146,10 +147,20 @@ def build_payload(store: Store, days_ahead=None):
     leagues = {}
     for g in games:
         leagues[g["league_label"]] = leagues.get(g["league_label"], 0) + 1
+    featured = []
+    for slug in TOP_LEAGUES:
+        label = league_label(ctx, slug)
+        mine = [g for g in games if g["game"]["league"] == slug]
+        last = store.conn.execute("SELECT MAX(date_et) FROM games WHERE league=? AND completed=1", (slug,)).fetchone()[0]
+        if not mine and not last:
+            continue                                         # out of season or not running this year
+        featured.append({"label": label, "n": len(mine), "priced": sum(1 for g in mine if g["priced"]),
+                         "next": min((g["game"]["date_utc"] for g in mine), default=None), "last": last})
     return {
         "sport": "soccer", "sport_label": "Football", "generated_at": datetime.now(ET).isoformat(timespec="minutes"),
         "season_label": (lambda d: f"{d.year if d.month >= 7 else d.year - 1}-{str((d.year if d.month >= 7 else d.year - 1) + 1)[2:]}")(datetime.now(ET)), "n_cur_games": ctx["n_games"], "n_prior_games": 0,
         "leagues": dict(sorted(leagues.items(), key=lambda x: -x[1])), "local_time": True, "searchable": True,
+        "featured": featured, "lookahead_days": SETTINGS.lookahead_days,
         "n_priced": sum(1 for g in games if g["priced"]),
         "stat_names": STAT_NAMES, "stats_order": ["g", "sot", "sh", "a"], "minutes_key": "min", "minutes_label": "Min",
         "card_stats": [["g", "G"], ["a", "A"], ["sh", "SH"], ["sot", "SOT"]],
