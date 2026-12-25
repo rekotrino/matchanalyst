@@ -361,7 +361,7 @@ tr.dim td { color: var(--muted); }
   function gamesTable(games) {
     return `<div class="table-wrap"><table><thead><tr><th>Game</th><th>Tip (ET)</th><th class="num">Working score</th><th class="num">Home win</th><th class="num">Pure model</th><th class="num">Model wt</th><th>Reference</th><th class="num">Picks</th></tr></thead><tbody>
       ${games.map(g => { const r = g.ref, mo = g.model_only; const flag = g.ref_probs && Math.abs(g.ref_probs.p_home - mo.p_home_win) > 0.10;
-        return `<tr class="click" tabindex="0" data-game="${g.game.game_id}"><td><strong>${g.game.away} @ ${g.game.home}</strong></td><td>${score(g)}</td><td class="num">${g.pred.exp_home_pts.toFixed(0)}–${g.pred.exp_away_pts.toFixed(0)}</td><td class="num"><strong>${pct(g.pred.p_home_win)}</strong></td><td class="num">${pct(mo.p_home_win)}${flag ? ' <span title="pure model disagrees with reference by >10 pts">⚠</span>' : ''}</td><td class="num">${pct(g.pred.anchor_weight, 0)}</td><td>${r ? `${g.game.home} ${sg(r.spread_home)} / ${f1(r.total)}` : '–'}</td><td class="num">${g.picks.length}</td></tr>`; }).join('')}
+        return `<tr class="click" tabindex="0" data-game="${g.game.game_id}"><td><strong>${g.game.away} @ ${g.game.home}</strong></td><td>${score(g)}</td><td class="num">${D.score_label ? f1(g.pred.exp_home_pts) : g.pred.exp_home_pts.toFixed(0)}–${D.score_label ? f1(g.pred.exp_away_pts) : g.pred.exp_away_pts.toFixed(0)}</td><td class="num"><strong>${pct(g.pred.p_home_win)}</strong></td><td class="num">${pct(mo.p_home_win)}${flag ? ' <span title="pure model disagrees with reference by >10 pts">⚠</span>' : ''}</td><td class="num">${pct(g.pred.anchor_weight, 0)}</td><td>${g.ref_probs && g.pred.p_draw != null ? `${g.game.home} ${pct(g.ref_probs.p_home, 0)}${r && r.total != null ? ' / ' + f1(r.total) + ' goals' : ''}` : r ? `${g.game.home} ${sg(r.spread_home)} / ${f1(r.total)}` : '–'}</td><td class="num">${g.picks.length}</td></tr>`; }).join('')}
     </tbody></table></div>`;
   }
   function viewBoard() {
@@ -405,7 +405,7 @@ tr.dim td { color: var(--muted); }
   }
   function marketTable(g) {
     const c = D.config, f = state.mfilter;
-    const kind = t => (t === 'moneyline' || t === 'spreads') ? 'sides' : t === 'totals' ? 'totals' : (['points', 'rebounds', 'assists', 'threes', 'steals', 'blocks', 'pra', 'goals', 'shots_on_goal', 'saves'].includes(t) ? 'props' : 'other');
+    const kind = t => (t === 'moneyline' || t === 'spreads') ? 'sides' : (t === 'totals' || t === 'both_teams_to_score' || t === 'soccer_team_totals') ? 'totals' : (t === 'soccer_anytime_goalscorer' || t === 'soccer_player_goals') ? 'props' : (['points', 'rebounds', 'assists', 'threes', 'steals', 'blocks', 'pra', 'goals', 'shots_on_goal', 'saves'].includes(t) ? 'props' : 'other');
     const rows = [];
     g.markets.forEach(m => { if (f !== 'all' && kind(m.type) !== f) return; (m.rows || []).forEach(r => rows.push({ m, r })); });
     rows.sort((a, b) => b.r.edge - a.r.edge);
@@ -428,7 +428,7 @@ tr.dim td { color: var(--muted); }
     const g = D.games.find(x => x.game.game_id === id);
     if (!g) return viewGames();
     const G = g.game, p = g.pred, mo = g.model_only, r = g.ref, home = G.home, away = G.away;
-    const ph = p.p_home_win, pa = 1 - ph;
+    const ph = p.p_home_win, pd = p.p_draw != null ? p.p_draw : 0, pa = p.p_draw != null ? p.p_away : 1 - ph;
     const flag = g.ref_probs && Math.abs(g.ref_probs.p_home - mo.p_home_win) > 0.10;
     const team = t => {
       const prof = g.profiles[t], l10 = prof.last10, l5 = prof.last5, rest = g.rest[t], inj = g.injuries.filter(i => i.team === t);
@@ -448,10 +448,10 @@ tr.dim td { color: var(--muted); }
       <section class="card stack">
         <div class="split">
           <div><h2>Working numbers <span class="note">(model ${pct(p.anchor_weight, 0)} · reference ${pct(1 - p.anchor_weight, 0)})</span></h2>
-            <div class="winbar"><div class="h" style="flex:${ph}">${home} ${pct(ph, 0)}</div><div class="a" style="flex:${pa}">${pct(pa, 0)} ${away}</div></div>
+            <div class="winbar"><div class="h" style="flex:${ph}">${home} ${pct(ph, 0)}</div>${pd ? `<div style="flex:${pd};background:var(--muted, #8a8f98);color:#fff;text-align:center;white-space:nowrap;overflow:hidden">draw ${pct(pd, 0)}</div>` : ''}<div class="a" style="flex:${pa}">${pct(pa, 0)} ${away}</div></div>
             <dl class="kv" style="margin-top:10px"><dt>Expected ${D.score_label || 'score'}</dt><dd><strong>${home} ${f1(p.exp_home_pts)} – ${away} ${f1(p.exp_away_pts)}</strong> · margin ${home} ${sg(p.exp_margin)} · total ${f1(p.exp_total)}${p.pace != null ? ` · pace ${f1(p.pace)}` : ''}${p.p_tie_reg != null ? ` · tied after regulation ${pct(p.p_tie_reg, 0)}` : ''}</dd>
             <dt>Pure model</dt><dd>${home} ${f1(mo.exp_home_pts)} – ${away} ${f1(mo.exp_away_pts)} · ${home} win ${pct(mo.p_home_win)}</dd>
-            <dt>Reference</dt><dd>${r ? `${esc(r.provider)}: ${home} ${sg(r.spread_home)}, total ${f1(r.total)}${g.ref_probs ? ` · implied ${home} ${pct(g.ref_probs.p_home)} after removing vig` : ''}` : 'none stored'}</dd>
+            <dt>Reference</dt><dd>${g.ref_text ? esc(g.ref_text) : r ? `${esc(r.provider)}: ${home} ${sg(r.spread_home)}, total ${f1(r.total)}${g.ref_probs ? ` · implied ${home} ${pct(g.ref_probs.p_home)} after removing vig` : ''}` : 'none stored'}</dd>
             ${p.notes.length ? `<dt>Schedule</dt><dd>${p.notes.map(esc).join('<br>')}</dd>` : ''}</dl>
             ${flag ? `<p class="warn">Pure model disagrees with the reference line by ${Math.round(100 * Math.abs(g.ref_probs.p_home - mo.p_home_win))} points. Usually a roster change or injury the ratings haven't seen yet.</p>` : ''}
           </div>
@@ -501,7 +501,7 @@ tr.dim td { color: var(--muted); }
   const STRATEGY = { prediction: ['Qualifying bets', 'the engine\'s qualifying bets: every check passed, one per player per game'], floors: ['Safest floors', 'over lines rated ≥ 65% with no negative edge, highest probability first (top 25 per day, one per player)'], valuelines: ['Best value lines', 'largest positive edge at ≥ the probability floor (top 15 per day, one per player)'], value: ['Value page', 'positive-EV singles ≥ 60%, low/medium risk, one per player'], market: ['Market page', 'ranked opportunities scoring ≥ 60'], scanner: ['Scanner picks', 'the original edge-based scanner across game lines and props (quarter-Kelly stakes)'] };
   function viewPicks() {
     const hist = D.picks_history, perf = D.perf, S = D.systems || {};
-    const strat = state.strategy || 'prediction';
+    const strat = state.strategy || (S.prediction ? 'prediction' : 'scanner');
     const chips = Object.entries(STRATEGY).filter(([k]) => k === 'scanner' || S[k]).map(([k, [l]]) => `<button data-strategy="${k}" aria-pressed="${strat === k}">${l}${S[k] && S[k].n_graded ? ` <span class="note">${S[k].wins}-${S[k].n_graded - S[k].wins}</span>` : ''}</button>`).join('');
     let body;
     if (strat === 'scanner') {
@@ -1006,6 +1006,8 @@ tr.dim td { color: var(--muted); }
     state = Object.assign(freshState(), STATES[key] || {});   // saved state from an older page version may lack new fields
     if (!state.vfilter || typeof state.vfilter !== 'object') state.vfilter = freshState().vfilter;
     $('#season').textContent = D.season_label;
+    [['value', D.value], ['market', D.market], ['compare', D.systems]].forEach(([v, has]) => { const b = document.querySelector(`#nav button[data-view="${v}"]`); if (b) b.hidden = !has; });
+    if ((state.view === 'value' && !D.value) || (state.view === 'market' && !D.market) || (state.view === 'compare' && !D.systems)) state.view = 'props';
     $('#brand').textContent = Object.keys(ALL).length > 1 ? 'Sports Analyst' : (D.sport_label || 'NBA') + ' Analyst';
     $('#generated').textContent = 'updated ' + D.generated_at.replace('T', ' ');
     const sw = $('#sports'); const keys = Object.keys(ALL);

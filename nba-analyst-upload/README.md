@@ -1,3 +1,52 @@
+# Football Analyst Board
+
+The live board now covers football (soccer). The NBA and NHL engines are no longer run or
+published; their code stays in this folder because the football engine shares the dashboard
+page, the odds layer and the HTTP helper with them. The older documentation follows below.
+
+## Football engine (`soccer_analyst`)
+
+    python -m soccer_analyst run             # ingest + grade + analyse (what the scheduled job runs)
+    python -m soccer_analyst export-site site
+    python -m soccer_analyst serve           # local board at http://127.0.0.1:8770
+    python -m pytest tests/test_soccer.py    # offline end-to-end test (no network)
+
+**Competitions** (`soccer_analyst/config.py`, one line each): Premier League, La Liga, Serie A,
+Bundesliga, Ligue 1, Champions League, Europa League. To add one, add its ESPN league code and
+its Polymarket series id (listed at `gamma-api.polymarket.com/sports`).
+
+**Data.** Fixtures, results, team match stats (shots, shots on target, corners, possession), the
+DraftKings reference line and line-ups with per-player goals, assists, shots and minutes come
+from ESPN's public API, the same source the earlier engines use. Prices come from Polymarket.
+SofaScore is not used: it has no licensed API and blocks requests from servers such as GitHub's
+runners, so a scheduled job cannot read it.
+
+**Model.** Opponent-adjusted attack and defence ratings per club (recency-weighted, shrunk toward
+the league average) give expected goals for each side; a Poisson score matrix with the
+Dixon-Coles low-score correction prices 1X2, totals, both teams to score, handicaps and team
+totals over 90 minutes. The NBA record showed that the model's claimed edges over the market
+were not real, so the football numbers are anchored to the market from the start: at most 35%
+model, the rest the market's own 1X2 and total (Polymarket when liquid, else DraftKings).
+`anchor_cap` in the config raises the model's share once graded picks justify it.
+
+**Markets.** Each match's Polymarket family is matched to the ESPN fixture by kick-off time and
+club names. Priced: 1X2 (home / draw / away), total goals 0.5 to 8.5, handicaps, both teams to
+score, team totals. Listed but not priced: first-half markets, exact score, corners, first
+team to score. Polymarket's player markets (anytime goalscorer, 2+ goals) are mostly unfunded,
+so the Props tab shows fair prices for goals, assists, shots and shots on target per player.
+Line-ups are not known in advance; a player who does not appear voids the pick.
+
+**Picks.** Paper only. A pick is logged once, at the first price seen, when the edge is at least
+4 points at a liquid price; at most one result market and one goals market per match and eight
+picks a day. Grading uses the 90-minute score (extra time and penalties void the pick), a line
+landing exactly is a push, and the closing price is the last stored price for that exact
+selection before kick-off.
+
+**Not ported yet.** The Value, Market and Compare tabs need the simulation layer and stay hidden
+for football. Injuries are not in ESPN's football feed.
+
+---
+
 # Sports AI Analyst — NBA + NHL (Phase 0)
 
 Pre-match analysis engine for NBA games. It pulls schedule, results, team box
