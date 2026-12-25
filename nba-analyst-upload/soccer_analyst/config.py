@@ -1,22 +1,20 @@
 from dataclasses import dataclass, field
 
-# ESPN league code -> label and Polymarket series id (gamma-api /sports, verified 2026-12-24).
-# Adding a competition is one line here; ESPN lists codes at /apis/site/v2/sports/soccer/<code>/scoreboard.
-LEAGUES = {
-    "eng.1": {"label": "Premier League", "pm_series": "10188"},
-    "esp.1": {"label": "La Liga", "pm_series": "10193"},
-    "ita.1": {"label": "Serie A", "pm_series": "10203"},
-    "ger.1": {"label": "Bundesliga", "pm_series": "10194"},
-    "fra.1": {"label": "Ligue 1", "pm_series": "10195"},
-    "uefa.champions": {"label": "Champions League", "pm_series": "10204"},
-    "uefa.europa": {"label": "Europa League", "pm_series": "10209"},
+# Every competition ESPN publishes is ingested (about 220: /apis/site/v2/leagues/dropdown?sport=soccer)
+# and every football match Polymarket lists in the window is priced when it can be paired with an ESPN
+# fixture. Nothing needs listing here; these labels only shorten the names of the big competitions.
+SHORT_LABELS = {
+    "eng.1": "Premier League", "eng.2": "Championship", "eng.3": "League One", "eng.4": "League Two", "eng.5": "National League",
+    "esp.1": "La Liga", "ita.1": "Serie A", "ger.1": "Bundesliga", "fra.1": "Ligue 1", "uefa.champions": "Champions League",
+    "uefa.europa": "Europa League", "uefa.europa.conf": "Conference League",
 }
+POLYMARKET_SOCCER_TAG = "100350"
 
 
 @dataclass
 class ModelConfig:
-    league_gpg: float = 1.40            # goals per team per match; refreshed from data
-    home_factor: float = 1.12           # multiplicative on home goals (and 1/x on away); refreshed from data
+    league_gpg: float = 1.40            # goals per team per match; refreshed per league from data
+    home_factor: float = 1.10           # multiplicative on home goals (and 1/x on away); refreshed per league
     dc_rho: float = -0.08               # Dixon-Coles low-score correction (more 0-0 / 1-1 than plain Poisson)
     shrink_games: float = 6.0           # pull ratings toward league average
     half_life: float = 14.0             # recency half-life in matches
@@ -25,7 +23,17 @@ class ModelConfig:
     # w = min(anchor_cap, n/(n+anchor_games)). Raise the cap only when graded picks earn it.
     anchor_cap: float = 0.35
     anchor_games: float = 10.0
-    anchor_min_liquidity: float = 5000.0  # Polymarket 1X2 must be this liquid to be the anchor (else DraftKings via ESPN)
+    anchor_min_liquidity: float = 3000.0  # Polymarket 1X2 must be this liquid to be the anchor (else the sportsbook line ESPN carries)
+
+
+@dataclass
+class SimConfig:
+    runs: int = 10000
+    form_games: int = 10                # the simulation looks at each side's last 10 matches...
+    recent_games: int = 5               # ...and counts the last 5 double
+    form_shrink: float = 3.0            # pseudo-matches at league average
+    missing_weight: float = 0.6         # share of a missing player's goal involvement the team does not replace
+    max_squad_cut: float = 0.25
 
 
 @dataclass
@@ -45,12 +53,17 @@ class BettingConfig:
 @dataclass
 class Settings:
     model: ModelConfig = field(default_factory=ModelConfig)
+    sim: SimConfig = field(default_factory=SimConfig)
     betting: BettingConfig = field(default_factory=BettingConfig)
     db_path: str = "data/soccer_analyst.sqlite"
-    season_start_month: int = 8         # seasons run Aug -> May
-    lookahead_days: int = 4
+    lookback_days: int = 240            # results kept for ratings (covers Aug-May and calendar-year leagues alike)
+    lookahead_days: int = 6             # fixtures shown and simulated
+    market_days: int = 4                # Polymarket window (its feed is heavy: about 10 MB a page)
     recheck_days: int = 2               # past days re-fetched every run (late results, corrections)
-    max_days_per_run: int = 450         # scoreboard day-requests per run while back-filling the season
+    max_days_per_run: int = 90          # back-fill day-requests per run; one request covers every league
+    max_rosters_per_run: int = 120
+    roster_max_age_hours: float = 20.0
+    lineup_games: int = 10              # line-ups are fetched for each upcoming side's last 10 matches
     standard_lines: dict = field(default_factory=lambda: {
         "g": [0.5, 1.5], "a": [0.5], "sh": [0.5, 1.5, 2.5, 3.5], "sot": [0.5, 1.5, 2.5]})
 

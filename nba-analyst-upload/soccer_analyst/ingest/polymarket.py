@@ -6,11 +6,12 @@ One match is a family of events sharing a base slug `{code}-{home}-{away}-{date}
   -player-props        soccer_anytime_goalscorer, soccer_player_goals (2+ / 3+)   - usually unfunded placeholders
   -exact-score, -halftime-result, -first-to-score, -total-corners                - not priced here
 Polymarket's 3-letter codes differ from ESPN's, so matches are paired by kick-off time and team names.
+All football events in a time window come from one query: /events?tag_id=100350&end_date_min=..&end_date_max=..
 """
 
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from nba_analyst.ingest.http import get_json
 from nba_analyst.ingest.polymarket import BASE, _loads
@@ -36,10 +37,13 @@ def tokens(name):
 
 
 def similarity(a, b):
+    """1.0 when the names agree once club suffixes are dropped; extra words on one side cost
+    (so "Newcastle United Jets" is only a partial match for "Newcastle United")."""
     ta, tb = tokens(a), tokens(b)
     if not ta or not tb:
         return 0.0
-    return len(ta & tb) / min(len(ta), len(tb))
+    n = len(ta & tb)
+    return 0.5 * (n / min(len(ta), len(tb)) + n / max(len(ta), len(tb)))
 
 
 def base_slug(slug):
@@ -60,13 +64,9 @@ def _kick(e):
     return None
 
 
-def fetch_series(series_id, max_pages=6):
-    """All open events of one competition, grouped by match: {base_slug: {title, kick, teams, markets[]}}."""
-    groups, offset = {}, 0
-    for _ in range(max_pages):
-        page = get_json(f"{BASE}/events", {"series_id": series_id, "closed": "false", "active": "true", "limit": 100, "offset": offset})
-        if not isinstance(page, list) or not page:
-            break
+def _group(pages):
+    groups = {}
+    for page in pages:
         for e in page:
             slug = e.get("slug") or ""
             b = base_slug(slug)
@@ -91,35 +91,72 @@ def fetch_series(series_id, max_pages=6):
                 g["markets"].append({"market_id": str(m.get("id")), "question": m.get("question"), "group": m.get("groupItemTitle"),
                                      "market_type": mt, "line": float(line) if line is not None else None, "outcomes": outcomes,
                                      "prices": prices, "liquidity": float(m.get("liquidity") or 0.0), "bid_ask": float(m.get("spread") or 0.0)})
-        if len(page) < 100:
-            break
-        offset += 100
     for g in groups.values():
         if len(g["teams"]) < 2 and g["title"] and " vs" in g["title"]:
             g["teams"] = [x.strip() for x in re.split(r"\s+vs\.?\s+", g["title"], maxsplit=1)]
     return groups
 
 
-def match_game(group, games):
-    """Pick the stored game this Polymarket match is. games: rows with date_utc, home_name, away_name."""
+def fetch_window(tag_id, start, end, max_pages=40):
+    """Every open football event kicking off between start and end (datetimes, UTC), any competition,
+    grouped by match: {base_slug: {title, kick, teams, markets[]}}. An event's endDate is its kick-off."""
+    iso = lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ")
+    pages, offset = [], 0
+    for _ in range(max_pages):
+        page = get_json(f"{BASE}/events", {"tag_id": tag_id, "closed": "false", "active": "true", "limit": 100, "offset": offset,
+                                           "end_date_min": iso(start), "end_date_max": iso(end)})
+        if not isinstance(page, list) or not page:
+            break
+        pages.append(page)
+        if len(page) < 100:
+            break
+        offset += 100
+    return _group(pages)
+
+
+def _pair_score(group, g):
     if len(group["teams"]) < 2:
-        return None
+        return 0.0
+    try:
+        ko = datetime.strptime(g["date_utc"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return 0.0
+    if group["kick"] is None or abs((ko - group["kick"]).total_seconds()) > 2 * 3600:
+        return 0.0
     a, b = group["teams"][0], group["teams"][1]
-    best, best_score = None, 0.0
+    best = 0.0
+    for x, y in ((g["home_name"], g["away_name"]), (g["away_name"], g["home_name"])):
+        sa, sb = similarity(a, x), similarity(b, y)
+        if min(sa, sb) >= 0.5:            # both clubs must be recognisable, not just one
+            best = max(best, sa + sb)
+    return best if best >= 1.5 else 0.0
+
+
+def match_all(groups, games):
+    """Pair Polymarket matches with stored fixtures across every competition: same kick-off (within two hours)
+    and both club names agreeing. Best pairs first, each side used once. -> [(group, game)], unmatched groups."""
+    scored = []
+    by_hour = {}
     for g in games:
-        try:
-            ko = datetime.strptime(g["date_utc"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
-        except ValueError:
+        by_hour.setdefault(g["date_utc"][:10], []).append(g)
+    for grp in groups:
+        if not grp["markets"] or grp["kick"] is None:
             continue
-        if group["kick"] is not None and abs((ko - group["kick"]).total_seconds()) > 3 * 3600:
+        days = {(grp["kick"] + timedelta(hours=h)).strftime("%Y-%m-%d") for h in (-2, 0, 2)}
+        for d in days:
+            for g in by_hour.get(d, []):
+                s = _pair_score(grp, g)
+                if s:
+                    scored.append((s, grp["slug"], g["game_id"], grp, g))
+    scored.sort(key=lambda x: (-x[0], x[1], x[2]))
+    used_g, used_s, pairs = set(), set(), []
+    for s, slug, gid, grp, g in scored:
+        if slug in used_s or gid in used_g:
             continue
-        straight = similarity(a, g["home_name"]) + similarity(b, g["away_name"])
-        flipped = similarity(a, g["away_name"]) + similarity(b, g["home_name"])
-        s = max(straight, flipped)
-        if s > best_score:
-            best, best_score = g, s
-    # both sides recognisable, or one side exact with the kick-off time agreeing
-    return best if best_score >= 1.5 or (best_score >= 1.0 and group["kick"] is not None) else None
+        used_s.add(slug)
+        used_g.add(gid)
+        pairs.append((grp, g))
+    return pairs, [grp for grp in groups if grp["markets"] and grp["slug"] not in used_s]
 
 
 def label_markets(group, game):

@@ -1,10 +1,12 @@
 """ESPN public soccer API (shapes verified 2026-12-24 on eng.1 / esp.1 / ita.1 / ger.1 / uefa.*).
 
-  {league}/scoreboard?dates=YYYYMMDD   one day only (date ranges answer 400)
+  all/scoreboard?dates=YYYYMMDD&limit=1000   every competition for one day (date ranges answer 400);
+      the league id sits in events[].uid ("s:600~l:700~e:...") and maps to a slug through leagues/dropdown
       events[].competitions[0].competitors[]: homeAway, score, team{id, abbreviation, displayName},
           statistics[] (finished games: totalShots, shotsOnTarget, wonCorners, possessionPct, foulsCommitted)
       events[].competitions[0].odds[0]: DraftKings moneyline home/draw/away, total over/under, pointSpread
-  {league}/summary?event=<id>
+  {league}/teams/<id>/roster   athletes[]: id, displayName, position, status.type, injuries[]
+  all/summary?event=<id>       (works for any competition; small leagues come back with empty rosters)
       rosters[].roster[]: starter, subbedIn, subbedOut, position.abbreviation, athlete{id, displayName},
           stats[] {name, value}, plays[] {clock.displayValue, substitution}
 """
@@ -104,9 +106,54 @@ def parse_events(events, league):
     return games, stats, ref
 
 
-def fetch_day(league, day):
-    j = get_json(f"{BASE}/{league}/scoreboard", {"dates": f"{day:%Y%m%d}"})
-    return parse_events(j.get("events", []) or [], league)
+def league_of(ev):
+    """ESPN league id from the event uid ("s:600~l:700~e:401878737" -> "700")."""
+    m = re.search(r"~l:(\d+)", ev.get("uid") or "")
+    return m.group(1) if m else None
+
+
+def fetch_leagues():
+    """{league_id: (slug, name)} for every competition ESPN publishes."""
+    j = get_json("https://site.api.espn.com/apis/site/v2/leagues/dropdown", {"sport": "soccer", "limit": 1000})
+    return {str(l["id"]): (l["slug"], l.get("name") or l["slug"]) for l in j.get("leagues", []) or [] if l.get("id") and l.get("slug")}
+
+
+def fetch_day(day, leagues):
+    """Every match ESPN has for one day, all competitions in one request. leagues: {id: (slug, name)}."""
+    j = get_json(f"{BASE}/all/scoreboard", {"dates": f"{day:%Y%m%d}", "limit": 1000})
+    by = {}
+    for ev in j.get("events", []) or []:
+        lid = league_of(ev)
+        slug = (leagues.get(lid) or (None,))[0] or (f"l{lid}" if lid else None)
+        if slug:
+            by.setdefault(slug, []).append(ev)
+    games, stats, ref = [], [], []
+    for slug, evs in by.items():
+        g, s, r = parse_events(evs, slug)
+        games += g
+        stats += s
+        ref += r
+    return games, stats, ref
+
+
+def fetch_roster(league, team_id):
+    """Current squad: [{player_id, player, position, available, note}]. Injured or inactive players are unavailable."""
+    j = get_json(f"{BASE}/{league}/teams/{team_id}/roster")
+    out = []
+    for a in j.get("athletes", []) or []:
+        if not a.get("id"):
+            continue
+        inj = a.get("injuries") or []
+        status = ((a.get("status") or {}).get("type") or "active").lower()
+        note = None
+        if inj:
+            i0 = inj[0] if isinstance(inj[0], dict) else {}
+            note = str(i0.get("status") or i0.get("type") or (i0.get("details") or {}).get("type") or "injured")[:60]
+        elif status != "active":
+            note = status
+        out.append({"player_id": str(a["id"]), "player": a.get("displayName") or a.get("fullName") or "?",
+                    "position": pos_group((a.get("position") or {}).get("abbreviation")), "available": int(note is None), "note": note})
+    return out
 
 
 _CLOCK = re.compile(r"(\d+)'(?:\s*\+\s*(\d+))?")
@@ -141,8 +188,8 @@ def pos_group(abbr):
 
 
 def fetch_summary(league, game_id):
-    """-> list of player rows for everyone who played."""
-    j = get_json(f"{BASE}/{league}/summary", {"event": game_id})
+    """-> list of player rows for everyone who played (empty where ESPN publishes no line-ups)."""
+    j = get_json(f"{BASE}/all/summary", {"event": game_id})
     out = []
     for r in j.get("rosters", []) or []:
         ha = r.get("homeAway")

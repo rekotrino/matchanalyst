@@ -75,7 +75,7 @@ def team_profile(lines, team):
     prof["home_net"] = _avg([l for l in mine if l["is_home"]], "margin")
     prof["away_net"] = _avg([l for l in mine if not l["is_home"]], "margin")
     prof["last_games"] = [{"date": l["date"], "opp": l["opp"], "home": l["is_home"], "pts": l["gf"], "opp_pts": l["ga"],
-                           "margin": l["margin"], "finish": ""} for l in mine[-10:]]
+                           "margin": l["margin"], "finish": "", "league": l["league"]} for l in mine[-10:]]
     return prof
 
 

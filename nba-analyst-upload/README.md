@@ -11,22 +11,34 @@ page, the odds layer and the HTTP helper with them. The older documentation foll
     python -m soccer_analyst serve           # local board at http://127.0.0.1:8770
     python -m pytest tests/test_soccer.py    # offline end-to-end test (no network)
 
-**Competitions** (`soccer_analyst/config.py`, one line each): Premier League, La Liga, Serie A,
-Bundesliga, Ligue 1, Champions League, Europa League. To add one, add its ESPN league code and
-its Polymarket series id (listed at `gamma-api.polymarket.com/sports`).
+**Competitions.** Every competition ESPN publishes (about 220: leagues, cups, internationals,
+women's football) is ingested with one request per day, and every football match Polymarket
+lists in the next four days is priced when it can be paired with an ESPN fixture by kick-off
+time and club names. Nothing needs configuring. The run log lists Polymarket competitions that
+have no ESPN fixture data (for example Indonesia, Egypt, Morocco); those cannot be modelled.
 
 **Data.** Fixtures, results, team match stats (shots, shots on target, corners, possession), the
-DraftKings reference line and line-ups with per-player goals, assists, shots and minutes come
-from ESPN's public API, the same source the earlier engines use. Prices come from Polymarket.
-SofaScore is not used: it has no licensed API and blocks requests from servers such as GitHub's
-runners, so a scheduled job cannot read it.
+sportsbook reference line, line-ups with per-player goals, assists, shots and minutes, and
+current squad lists with injuries come from ESPN's public API. Line-ups are fetched for the
+last 10 matches of each side with a fixture coming up; small competitions have none, and get the
+team model and simulation only. Prices come from Polymarket. SofaScore is not used: it has no
+licensed API and blocks requests from servers such as GitHub's runners.
+
+**Simulation.** Search any fixture on the Matches tab and open it. Each side's attack and defence
+come from its last 10 matches (the last 5 count double), adjusted for the opponents faced; the
+attack is cut for the share of recent goals and assists belonging to players who have left the
+squad or are listed injured; the match is then played 10,000 times. The card shows win / draw /
+win, the most common scores, goals markets and likely scorers. It is not tied to the market, so
+it can be compared with the price; on its own it is a weaker forecast than a liquid market.
 
 **Model.** Opponent-adjusted attack and defence ratings per club (recency-weighted, shrunk toward
 the league average) give expected goals for each side; a Poisson score matrix with the
 Dixon-Coles low-score correction prices 1X2, totals, both teams to score, handicaps and team
 totals over 90 minutes. The NBA record showed that the model's claimed edges over the market
-were not real, so the football numbers are anchored to the market from the start: at most 35%
-model, the rest the market's own 1X2 and total (Polymarket when liquid, else DraftKings).
+were not real, so the board's working numbers are anchored to the market from the start: at most
+35% model, the rest the market's own 1X2 and total (Polymarket when liquid, else the sportsbook
+line). Clubs from different competitions are not comparable on these ratings, so there the market
+is used as it stands.
 `anchor_cap` in the config raises the model's share once graded picks justify it.
 
 **Markets.** Each match's Polymarket family is matched to the ESPN fixture by kick-off time and
@@ -36,11 +48,12 @@ team to score. Polymarket's player markets (anytime goalscorer, 2+ goals) are mo
 so the Props tab shows fair prices for goals, assists, shots and shots on target per player.
 Line-ups are not known in advance; a player who does not appear voids the pick.
 
-**Picks.** Paper only. A pick is logged once, at the first price seen, when the edge is at least
+**Picks.** Paper only, and none until the 240-day results window has finished loading or when a
+match has no market reference. A pick is logged once, at the first price seen, when the edge is at least
 4 points at a liquid price; at most one result market and one goals market per match and eight
 picks a day. Grading uses the 90-minute score (extra time and penalties void the pick), a line
 landing exactly is a push, and the closing price is the last stored price for that exact
-selection before kick-off.
+selection before kick-off (prices are not stored after kick-off).
 
 **Not ported yet.** The Value, Market and Compare tabs need the simulation layer and stay hidden
 for football. Injuries are not in ESPN's football feed.

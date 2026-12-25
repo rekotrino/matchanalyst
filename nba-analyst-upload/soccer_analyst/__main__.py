@@ -9,7 +9,7 @@ import os
 import sys
 
 from . import pipeline
-from .config import LEAGUES, SETTINGS
+from .config import SETTINGS
 from .payload import build_payload
 from .storage import Store
 
@@ -20,8 +20,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     for n in ("run", "update"):
         s = sub.add_parser(n)
-        s.add_argument("--max-summaries", type=int, default=150)
-        s.add_argument("--leagues", default=None, help="comma-separated ESPN codes (default: all in config.LEAGUES)")
+        s.add_argument("--max-summaries", type=int, default=300)
         s.add_argument("--days", type=int, default=None)
     sub.add_parser("analyze").add_argument("--days", type=int, default=None)
     sub.add_parser("grade")
@@ -34,11 +33,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     db = a.db or SETTINGS.db_path
     if a.cmd in ("run", "update"):
-        leagues = [x.strip() for x in a.leagues.split(",")] if a.leagues else None
-        bad = [x for x in (leagues or []) if x not in LEAGUES]
-        if bad:
-            sys.exit(f"unknown league code(s): {', '.join(bad)}; known: {', '.join(LEAGUES)}")
-        pipeline.update(Store(db), max_summaries=a.max_summaries, leagues=leagues)
+        pipeline.update(Store(db), max_summaries=a.max_summaries)
     if a.cmd in ("run", "analyze", "grade"):
         st = Store(db)
         pipeline.grade(st)
@@ -59,7 +54,7 @@ def main(argv=None):
                 json.dump(data, f)
             with open(os.path.join(a.out, "version.json"), "w", encoding="utf-8") as f:
                 json.dump({"stamp": data["generated_at"], "sports": ["soccer"]}, f)
-        print(f"[site] {path}: {len(data['games'])} matches, {len(data['teams'])} clubs")
+        print(f"[site] {path}: {len(data['games'])} matches ({data['n_priced']} priced) in {len(data['leagues'])} competitions")
     if a.cmd == "serve":
         from nba_analyst.web import serve
         serve(db, port=a.port, builder=build_payload, store_cls=Store, label="Soccer")

@@ -204,6 +204,7 @@ tr.dim td { color: var(--muted); }
   const money = v => (v < 0 ? '−$' : '$') + Math.abs(v).toFixed(2);
   const tip = (dt) => {
     const dtf = new Date(dt.replace('Z', ':00Z'));
+    if (D && D.local_time) return dtf.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     return dtf.toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' ET';
   };
 
@@ -359,9 +360,9 @@ tr.dim td { color: var(--muted); }
     </tbody></table></div>`;
   }
   function gamesTable(games) {
-    return `<div class="table-wrap"><table><thead><tr><th>Game</th><th>Tip (ET)</th><th class="num">Working score</th><th class="num">Home win</th><th class="num">Pure model</th><th class="num">Model wt</th><th>Reference</th><th class="num">Picks</th></tr></thead><tbody>
+    return `<div class="table-wrap"><table><thead><tr><th>Game</th><th>${D.local_time ? 'Kick-off (your time)' : 'Tip (ET)'}</th>${D.searchable ? '<th class="num">Simulation H / D / A</th>' : ''}<th class="num">Working score</th><th class="num">Home win</th><th class="num">Pure model</th><th class="num">Model wt</th><th>Reference</th><th class="num">Picks</th></tr></thead><tbody>
       ${games.map(g => { const r = g.ref, mo = g.model_only; const flag = g.ref_probs && Math.abs(g.ref_probs.p_home - mo.p_home_win) > 0.10;
-        return `<tr class="click" tabindex="0" data-game="${g.game.game_id}"><td><strong>${g.game.away} @ ${g.game.home}</strong></td><td>${score(g)}</td><td class="num">${D.score_label ? f1(g.pred.exp_home_pts) : g.pred.exp_home_pts.toFixed(0)}–${D.score_label ? f1(g.pred.exp_away_pts) : g.pred.exp_away_pts.toFixed(0)}</td><td class="num"><strong>${pct(g.pred.p_home_win)}</strong></td><td class="num">${pct(mo.p_home_win)}${flag ? ' <span title="pure model disagrees with reference by >10 pts">⚠</span>' : ''}</td><td class="num">${pct(g.pred.anchor_weight, 0)}</td><td>${g.ref_probs && g.pred.p_draw != null ? `${g.game.home} ${pct(g.ref_probs.p_home, 0)}${r && r.total != null ? ' / ' + f1(r.total) + ' goals' : ''}` : r ? `${g.game.home} ${sg(r.spread_home)} / ${f1(r.total)}` : '–'}</td><td class="num">${g.picks.length}</td></tr>`; }).join('')}
+        return `<tr class="click" tabindex="0" data-game="${g.game.game_id}"><td><strong>${D.searchable ? esc(g.away_name) + ' @ ' + esc(g.home_name) : g.game.away + ' @ ' + g.game.home}</strong>${g.league_label ? `<div class="note">${esc(g.league_label)}${g.priced ? ' · priced' : ''}</div>` : ''}</td><td>${score(g)}</td>${D.searchable ? `<td class="num">${g.sim ? pct(g.sim.p_home, 0) + ' / ' + pct(g.sim.p_draw, 0) + ' / ' + pct(g.sim.p_away, 0) : '–'}</td>` : ''}<td class="num">${D.score_label ? f1(g.pred.exp_home_pts) : g.pred.exp_home_pts.toFixed(0)}–${D.score_label ? f1(g.pred.exp_away_pts) : g.pred.exp_away_pts.toFixed(0)}</td><td class="num"><strong>${pct(g.pred.p_home_win)}</strong></td><td class="num">${pct(mo.p_home_win)}${flag ? ' <span title="pure model disagrees with reference by >10 pts">⚠</span>' : ''}</td><td class="num">${pct(g.pred.anchor_weight, 0)}</td><td>${g.ref_probs && g.pred.p_draw != null ? `${g.game.home} ${pct(g.ref_probs.p_home, 0)}${r && r.total != null ? ' / ' + f1(r.total) + ' goals' : ''}` : r ? `${g.game.home} ${sg(r.spread_home)} / ${f1(r.total)}` : '–'}</td><td class="num">${g.picks.length}</td></tr>`; }).join('')}
     </tbody></table></div>`;
   }
   function viewBoard() {
@@ -377,7 +378,28 @@ tr.dim td { color: var(--muted); }
       <section class="card"><h2>Games</h2>${gamesTable(games)}</section>`;
   }
   function viewGames() {
-    return `<div><h1>Games</h1><p class="sub">Every game in the window. Click one for the model view, team profiles, rotations and the full market scan.</p></div>${dayBar()}<section class="card">${gamesTable(dayGames())}</section>`;
+    if (!D.searchable) return `<div><h1>Games</h1><p class="sub">Every game in the window. Click one for the model view, team profiles, rotations and the full market scan.</p></div>${dayBar()}<section class="card">${gamesTable(dayGames())}</section>`;
+    const q = (state.gq || '').trim().toLowerCase(), lg = state.glg || 'all', po = !!state.gpriced;
+    const hay = g => (g.away_name + ' ' + g.home_name + ' ' + g.game.away + ' ' + g.game.home + ' ' + (g.league_label || '')).toLowerCase();
+    const words = q.split(/\s+/).filter(Boolean);
+    const filtering = words.length || lg !== 'all';
+    const list = (filtering ? D.games : dayGames()).filter(g => words.every(w => hay(g).includes(w)) && (lg === 'all' || g.league_label === lg) && (!po || g.priced));
+    const bar = `<div class="filters" style="gap:8px;flex-wrap:wrap;align-items:center"><input type="search" data-gq placeholder="Search a team or competition…" value="${esc(state.gq || '')}" style="min-width:260px;padding:8px 10px;font:inherit" aria-label="Search matches"><select id="lgsel" aria-label="Competition"><option value="all">All competitions (${D.games.length})</option>${Object.entries(D.leagues || {}).map(([k, n]) => `<option value="${esc(k)}" ${k === lg ? 'selected' : ''}>${esc(k)} (${n})</option>`).join('')}</select><label class="note"><input type="checkbox" id="pricedonly" ${po ? 'checked' : ''}> with Polymarket prices only</label></div>`;
+    return `<div><h1>Matches</h1><p class="sub">Search any fixture in the next few days, across ${Object.keys(D.leagues || {}).length} competitions. Open one for the simulation (recent form and current squad), the market view and team profiles. ${D.n_priced} of ${D.games.length} have Polymarket prices.</p></div>${bar}${filtering ? `<p class="note">${list.length} match${list.length === 1 ? '' : 'es'} across all days.</p>` : dayBar()}<section class="card">${list.length ? gamesTable(list.slice(0, 400)) : '<div class="empty">No match found. Try a shorter name, or clear the filters.</div>'}</section>`;
+  }
+  function simCard(g) {
+    const s = g.sim; if (!s) return '';
+    const H = s.home, A = s.away, top = Math.max(s.p_home, s.p_draw, s.p_away);
+    const best = top === s.p_home ? `${H.name} win` : top === s.p_away ? `${A.name} win` : 'Draw';
+    const sc = s.scores.map(([h, a, p]) => `<tr><td>${esc(H.name)} <strong>${h} – ${a}</strong> ${esc(A.name)}</td><td class="num">${pct(p)}</td><td style="width:35%"><span class="minibar" style="width:${Math.round(100 * p / s.scores[0][2])}%"></span></td></tr>`).join('');
+    const side = x => `<div><h3>${esc(x.name)}</h3><p class="note">Last ${x.n}: ${esc(x.record.split('').join(' ')) || 'no matches stored'} · scored ${x.gf}, conceded ${x.ga}${x.squad_factor < 1 ? ` · attack cut ${Math.round(100 * (1 - x.squad_factor))}% for missing players` : ''}</p>${x.missing.length ? `<p class="note"><strong>Missing:</strong> ${x.missing.map(m => esc(m.player) + ' (' + esc(m.note) + (m.share ? ', ' + Math.round(100 * m.share) + '% of recent goals and assists' : '') + ')').join(' · ')}</p>` : ''}${x.scorers.length ? `<table><thead><tr><th>Likely scorers</th><th class="num">Scores</th></tr></thead><tbody>${x.scorers.map(r => `<tr><td>${esc(r.player)}</td><td class="num">${pct(r.p, 0)}</td></tr>`).join('')}</tbody></table>` : '<p class="note">No line-up data for this side, so no scorers.</p>'}</div>`;
+    return `<section class="card stack"><h2>Simulation <span class="note">last 10 matches (last 5 count double) + current squad · ${s.runs.toLocaleString()} runs · not tied to the market</span></h2>
+      <div class="winbar"><div class="h" style="flex:${s.p_home}">${esc(g.game.home)} ${pct(s.p_home, 0)}</div><div style="flex:${s.p_draw};background:var(--muted, #8a8f98);color:#fff;text-align:center;white-space:nowrap;overflow:hidden">draw ${pct(s.p_draw, 0)}</div><div class="a" style="flex:${s.p_away}">${pct(s.p_away, 0)} ${esc(g.game.away)}</div></div>
+      <p><strong>Most likely: ${esc(best)} (${pct(top, 0)})</strong> · expected goals ${esc(H.name)} ${s.exp_home.toFixed(2)} – ${s.exp_away.toFixed(2)} ${esc(A.name)}</p>
+      <p class="note">Over 1.5 goals ${pct(s.over15, 0)} · over 2.5 ${pct(s.over25, 0)} · over 3.5 ${pct(s.over35, 0)} · both teams score ${pct(s.btts, 0)} · ${esc(H.name)} clean sheet ${pct(s.home_cs, 0)} · ${esc(A.name)} clean sheet ${pct(s.away_cs, 0)}</p>
+      <div class="split"><div><h3>Most common scores</h3><table><tbody>${sc}</tbody></table></div><div class="split">${side(H)}${side(A)}</div></div>
+      ${s.notes.length ? `<p class="note">${s.notes.map(esc).join(' · ')}</p>` : ''}
+      <p class="note">A form-based simulation is a weaker forecast than a liquid market price. Where they disagree, the market is usually closer.</p></section>`;
   }
   function issueChips(list) {
     return list.map(([kind, sev, text]) => {
@@ -422,7 +444,8 @@ tr.dim td { color: var(--muted); }
       ${rows.map(({ m, r }) => `<tr><td>${esc(m.question || m.type)}</td><td>${esc(r.outcome)}${r.proj != null ? ` <span class="note">proj ${f1(r.proj)} ± ${f1(r.proj_sd)}, ${Math.round(r.proj_min)} min${r.hit_rate != null ? ', L10 hit ' + pct(r.hit_rate, 0) : ''}</span>` : ''}</td><td class="num">${pct(r.our_prob)}</td><td class="num">${r.buy_price.toFixed(3)}</td><td class="num ${r.edge > 0 ? 'edge-pos' : 'edge-neg'}">${sg(100 * r.edge)}</td><td class="num">$${Math.round(m.liquidity || 0).toLocaleString()}</td><td>${verdict(m, r)}</td></tr>`).join('')}
     </tbody></table></div>` : '<div class="empty">No priced markets in this group.</div>';
     const un = unpriced.length ? `<p class="note">Listed but not priced (${unpriced.length}): ${esc([...new Set(unpriced.map(m => m.type))].join(', '))}. Props need 5+ regular-season games with the current team.</p>` : '';
-    return `<div class="filters">${filters}</div>${body}${un}`;
+    const un2 = (g.unpriced_types || []).length ? `<p class="note">Listed on Polymarket but not priced here: ${esc(g.unpriced_types.join(', '))}.</p>` : '';
+    return `<div class="filters">${filters}</div>${body}${un}${un2}`;
   }
   function viewGame(id) {
     const g = D.games.find(x => x.game.game_id === id);
@@ -445,6 +468,7 @@ tr.dim td { color: var(--muted); }
     const fairS = g.fair.filter(f => f.type === 'spread'), fairT = g.fair.filter(f => f.type === 'total');
     const fairTable = rows => `<table><tbody>${rows.map(f => `<tr><td>${esc(f.label)}</td><td class="num">${pct(f.p)}</td><td style="width:40%"><span class="minibar" style="width:${Math.round(100 * f.p)}%"></span></td></tr>`).join('')}</tbody></table>`;
     return `<div><button class="back" data-view="board">← Board</button><div class="eyebrow" style="margin-top:8px">${tip(G.date_utc)} · game ${G.game_id} · profiles from ${esc(g.profile_source)}</div><h1>${esc(g.away_name)} @ ${esc(g.home_name)}</h1></div>
+      ${simCard(g)}
       <section class="card stack">
         <div class="split">
           <div><h2>Working numbers <span class="note">(model ${pct(p.anchor_weight, 0)} · reference ${pct(1 - p.anchor_weight, 0)})</span></h2>
@@ -501,7 +525,7 @@ tr.dim td { color: var(--muted); }
   const STRATEGY = { prediction: ['Qualifying bets', 'the engine\'s qualifying bets: every check passed, one per player per game'], floors: ['Safest floors', 'over lines rated ≥ 65% with no negative edge, highest probability first (top 25 per day, one per player)'], valuelines: ['Best value lines', 'largest positive edge at ≥ the probability floor (top 15 per day, one per player)'], value: ['Value page', 'positive-EV singles ≥ 60%, low/medium risk, one per player'], market: ['Market page', 'ranked opportunities scoring ≥ 60'], scanner: ['Scanner picks', 'the original edge-based scanner across game lines and props (quarter-Kelly stakes)'] };
   function viewPicks() {
     const hist = D.picks_history, perf = D.perf, S = D.systems || {};
-    const strat = state.strategy || (S.prediction ? 'prediction' : 'scanner');
+    const strat = (state.strategy === 'scanner' || S[state.strategy]) ? state.strategy : 'scanner';
     const chips = Object.entries(STRATEGY).filter(([k]) => k === 'scanner' || S[k]).map(([k, [l]]) => `<button data-strategy="${k}" aria-pressed="${strat === k}">${l}${S[k] && S[k].n_graded ? ` <span class="note">${S[k].wins}-${S[k].n_graded - S[k].wins}</span>` : ''}</button>`).join('');
     let body;
     if (strat === 'scanner') {
@@ -649,7 +673,7 @@ tr.dim td { color: var(--muted); }
         <div>${nq ? `<span class="tag both">${nq} qualifying</span>` : ''}<span class="tag safe">${safe.length} safe floors</span><span class="tag value">${val.length} value lines</span></div>
         <div class="note">Model: ${g.game.home} ${pct(g.pred.p_home_win, 0)} · total ${f1(g.pred.exp_total)}${g.pred.pace != null ? ' · pace ' + f1(g.pred.pace) : ''}</div></div>`;
     }).join('');
-    const later = noProps.map(g => `<div class="gcard" style="cursor:default;opacity:0.8"><div class="eyebrow">${score(g)}</div><div class="m">${esc(g.away_name)} @ ${esc(g.home_name)}</div><div class="note">Props not listed yet; Polymarket adds them on game day.</div></div>`).join('');
+    const later = noProps.map(g => `<div class="gcard" style="cursor:default;opacity:0.8"><div class="eyebrow">${score(g)}</div><div class="m">${esc(g.away_name)} @ ${esc(g.home_name)}</div><div class="note">${esc(D.later_note || 'Props not listed yet; Polymarket adds them on game day.')}</div></div>`).join('');
     // best floors across all games
     let all = [];
     hasProps.forEach(g => suggestions(g).forEach(x => all.push(Object.assign({ gm: g }, x))));
@@ -998,6 +1022,8 @@ tr.dim td { color: var(--muted); }
     const vf = e.target.closest('[data-vf]'); if (vf) { const v = vf.value; state.vfilter[vf.dataset.vf] = isNaN(Number(v)) || v === 'all' ? v : Number(v); render(); return; }
     const tr = e.target.closest('[data-tres]'); if (tr) { const rows = loadTracker(); const r = rows.find(x => x.key === tr.dataset.tres); if (r) { r.result = tr.value || null; r.pnl = !r.result ? null : r.result === 'win' ? +(r.stake * (r.price - 1)).toFixed(2) : r.result === 'loss' ? -r.stake : 0; r.graded_at = r.result ? new Date().toISOString() : null; saveTracker(rows); } render(); return; }
     const ti = e.target.closest('[data-timport]'); if (ti && ti.files[0]) { const fr = new FileReader(); fr.onload = () => { try { const inc = JSON.parse(fr.result); if (Array.isArray(inc)) { const rows = loadTracker(); const keys = new Set(rows.map(r => r.key)); inc.forEach(r => { if (r && r.key && !keys.has(r.key)) rows.push(r); }); saveTracker(rows); render(); } } catch (err) { ti.insertAdjacentHTML('afterend', '<span class="note"> not a tracker export</span>'); } }; fr.readAsText(ti.files[0]); return; } });
+  document.addEventListener('input', e => { const s = e.target.closest('[data-gq]'); if (s) { state.gq = s.value; clearTimeout(window.__gq); window.__gq = setTimeout(() => { const pos = s.selectionStart; render(); const ns = document.querySelector('[data-gq]'); if (ns) { ns.focus(); try { ns.setSelectionRange(pos, pos); } catch (err) {} } }, 200); } });
+  document.addEventListener('change', e => { if (e.target.id === 'lgsel') { state.glg = e.target.value; render(); } else if (e.target.id === 'pricedonly') { state.gpriced = e.target.checked; render(); } });
   document.addEventListener('input', e => { const q = e.target.closest('[data-vq]'); if (q) { state.vfilter.q = q.value; clearTimeout(window.__vq); window.__vq = setTimeout(() => { const pos = q.selectionStart; render(); const nq = document.querySelector('[data-vq]'); if (nq) { nq.focus(); nq.setSelectionRange(pos, pos); } }, 250); } });
 
   function showSport(key) {
@@ -1005,6 +1031,7 @@ tr.dim td { color: var(--muted); }
     sport = key; D = ALL[key];
     state = Object.assign(freshState(), STATES[key] || {});   // saved state from an older page version may lack new fields
     if (!state.vfilter || typeof state.vfilter !== 'object') state.vfilter = freshState().vfilter;
+    if (D.searchable && !STATES[key]) state.view = 'games';
     $('#season').textContent = D.season_label;
     [['value', D.value], ['market', D.market], ['compare', D.systems]].forEach(([v, has]) => { const b = document.querySelector(`#nav button[data-view="${v}"]`); if (b) b.hidden = !has; });
     if ((state.view === 'value' && !D.value) || (state.view === 'market' && !D.market) || (state.view === 'compare' && !D.systems)) state.view = 'props';

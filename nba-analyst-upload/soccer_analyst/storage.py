@@ -32,22 +32,33 @@ CREATE TABLE IF NOT EXISTS reference_odds (
     game_id TEXT NOT NULL, provider TEXT NOT NULL, ml_home INTEGER, ml_draw INTEGER, ml_away INTEGER, total REAL,
     over_odds INTEGER, under_odds INTEGER, spread_home REAL, fetched_at TEXT NOT NULL, PRIMARY KEY (game_id, provider, fetched_at)
 );
-CREATE TABLE IF NOT EXISTS pm_markets (
-    game_id TEXT NOT NULL, event_slug TEXT NOT NULL, market_id TEXT NOT NULL, market_type TEXT NOT NULL, sel TEXT,
-    line REAL, outcomes TEXT NOT NULL, prices TEXT NOT NULL, liquidity REAL, bid_ask REAL, question TEXT,
-    fetched_at TEXT NOT NULL, PRIMARY KEY (market_id, fetched_at)
+CREATE TABLE IF NOT EXISTS leagues (league_id TEXT PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS rosters (
+    team_id TEXT NOT NULL, player_id TEXT NOT NULL, player TEXT NOT NULL, position TEXT, available INTEGER NOT NULL, note TEXT,
+    fetched_at TEXT NOT NULL, PRIMARY KEY (team_id, player_id)
 );
-CREATE TABLE IF NOT EXISTS book_odds (
-    game_id TEXT NOT NULL, book TEXT NOT NULL, market TEXT NOT NULL, side TEXT NOT NULL, line REAL, player TEXT, team TEXT,
-    price REAL NOT NULL, liquidity REAL, note TEXT, fetched_at TEXT NOT NULL,
-    PRIMARY KEY (game_id, book, market, side, line, player, fetched_at)
+CREATE TABLE IF NOT EXISTS rosters_done (team_id TEXT PRIMARY KEY, n_players INTEGER, fetched_at TEXT NOT NULL);
+-- Prices: only the newest snapshot is kept, and nothing is written after kick-off, so the stored row is the closing price.
+CREATE TABLE IF NOT EXISTS pm_latest (
+    market_id TEXT PRIMARY KEY, game_id TEXT NOT NULL, event_slug TEXT NOT NULL, market_type TEXT NOT NULL, sel TEXT,
+    line REAL, outcomes TEXT NOT NULL, prices TEXT NOT NULL, liquidity REAL, bid_ask REAL, question TEXT, fetched_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS book_odds_game ON book_odds (game_id, fetched_at);
-CREATE INDEX IF NOT EXISTS pm_markets_game ON pm_markets (game_id, fetched_at);
-CREATE TABLE IF NOT EXISTS predictions (
-    game_id TEXT NOT NULL, exp_home REAL, exp_away REAL, p_home REAL, p_draw REAL, p_away REAL, inputs TEXT,
-    created_at TEXT NOT NULL, PRIMARY KEY (game_id, created_at)
+CREATE INDEX IF NOT EXISTS pm_latest_game ON pm_latest (game_id);
+CREATE TABLE IF NOT EXISTS odds_latest (
+    game_id TEXT NOT NULL, book TEXT NOT NULL, market TEXT NOT NULL, side TEXT NOT NULL, line_key TEXT NOT NULL, player TEXT NOT NULL,
+    line REAL, team TEXT, price REAL NOT NULL, liquidity REAL, note TEXT, fetched_at TEXT NOT NULL,
+    PRIMARY KEY (game_id, book, market, side, line_key, player)
 );
+CREATE TABLE IF NOT EXISTS pred_latest (
+    game_id TEXT PRIMARY KEY, exp_home REAL, exp_away REAL, p_home REAL, p_draw REAL, p_away REAL, inputs TEXT, created_at TEXT NOT NULL
+);
+DROP TABLE IF EXISTS pm_markets;
+DROP TABLE IF EXISTS book_odds;
+DROP TABLE IF EXISTS predictions;
+CREATE INDEX IF NOT EXISTS games_date ON games (date_et);
+CREATE INDEX IF NOT EXISTS games_home ON games (home, date_utc);
+CREATE INDEX IF NOT EXISTS games_away ON games (away, date_utc);
+CREATE INDEX IF NOT EXISTS pgs_player ON player_game_stats (player_id);
 CREATE TABLE IF NOT EXISTS picks (
     pick_id INTEGER PRIMARY KEY AUTOINCREMENT, game_id TEXT NOT NULL, market_id TEXT NOT NULL, market_type TEXT NOT NULL,
     line REAL, outcome TEXT NOT NULL, player TEXT, book TEXT, question TEXT, our_prob REAL NOT NULL, price REAL NOT NULL,
@@ -55,6 +66,10 @@ CREATE TABLE IF NOT EXISTS picks (
     closing_price REAL, actual TEXT, result TEXT, pnl REAL, graded_at TEXT
 );
 """
+
+
+def _line_key(line):
+    return "" if line is None else f"{float(line):g}"
 
 
 def now_iso():
@@ -79,12 +94,16 @@ class Store:
 
     # -- teams ---------------------------------------------------------------
     def team_key(self, team_id, abbr, name, league):
-        """Stable display key for a club: its ESPN abbreviation, suffixed when two clubs share one (TOR, MON...)."""
+        """Stable display key for a club: its ESPN abbreviation; when another club already has it, the
+        abbreviation plus the country of the competition (NEW-AUS), then a number."""
         if team_id in self._keys:
             return self._keys[team_id]
         base = (abbr or name[:3]).upper()
         taken = set(self._keys.values())
-        key, n = base, 2
+        key = base
+        if key in taken:
+            key = f"{base}-{(league or '').split('.')[0].upper()[:4]}"
+        n = 2
         while key in taken:
             key, n = f"{base}{n}", n + 1
         self.conn.execute("INSERT INTO teams (team_id, key, abbr, name, league) VALUES (?,?,?,?,?)", (team_id, key, abbr, name, league))
@@ -94,12 +113,43 @@ class Store:
     def team_names(self):
         return {r["key"]: r["name"] for r in self.conn.execute("SELECT key, name FROM teams")}
 
-    def team_leagues(self):
-        """Domestic league of each club (the first non-UEFA league it was seen in)."""
+    def team_ids(self):
+        return {r["key"]: r["team_id"] for r in self.conn.execute("SELECT key, team_id FROM teams")}
+
+    def team_leagues(self, since=None):
+        """Main competition of each club: the one it has played most matches in (cups and Europe never win that count)."""
+        cnt = {}
+        q = "SELECT home, away, league FROM games" + (" WHERE date_et>=?" if since else "")
+        for r in self.conn.execute(q, (since,) if since else ()):
+            for t in (r["home"], r["away"]):
+                d = cnt.setdefault(t, {})
+                d[r["league"]] = d.get(r["league"], 0) + 1
+        return {t: max(sorted(d), key=d.get) for t, d in cnt.items()}
+
+    # -- leagues and squads ----------------------------------------------------
+    def set_leagues(self, leagues):
+        self.conn.executemany("INSERT OR REPLACE INTO leagues VALUES (?,?,?)", [(k, v[0], v[1]) for k, v in leagues.items()])
+
+    def leagues(self):
+        return {r["league_id"]: (r["slug"], r["name"]) for r in self.conn.execute("SELECT * FROM leagues")}
+
+    def league_names(self):
+        return {r["slug"]: r["name"] for r in self.conn.execute("SELECT slug, name FROM leagues")}
+
+    def set_roster(self, team_id, rows):
+        self.conn.execute("DELETE FROM rosters WHERE team_id=?", (team_id,))
+        for r in rows:
+            self._ins("rosters", {"team_id": team_id, "player_id": r["player_id"], "player": r["player"], "position": r["position"],
+                                  "available": r["available"], "note": r["note"]})
+        self._ins("rosters_done", {"team_id": team_id, "n_players": len(rows)})
+
+    def roster_ages(self):
+        return {r["team_id"]: r["fetched_at"] for r in self.conn.execute("SELECT team_id, fetched_at FROM rosters_done")}
+
+    def rosters(self):
         out = {}
-        for r in self.conn.execute("SELECT home AS t, league FROM games UNION SELECT away AS t, league FROM games"):
-            if not r["league"].startswith("uefa.") or r["t"] not in out:
-                out[r["t"]] = r["league"]
+        for r in self.conn.execute("SELECT * FROM rosters"):
+            out.setdefault(r["team_id"], {})[r["player_id"]] = dict(r)
         return out
 
     # -- games ---------------------------------------------------------------
@@ -142,9 +192,25 @@ class Store:
     def games_upcoming(self, from_et, to_et):
         return [g for g in self.games_between(from_et, to_et, completed=False) if (g.get("status") or "") not in ("STATUS_POSTPONED", "STATUS_CANCELED")]
 
-    def games_missing_summary(self):
+    def last_games(self, team, n):
         return [dict(r) for r in self.conn.execute(
-            "SELECT g.* FROM games g WHERE g.completed=1 AND NOT EXISTS (SELECT 1 FROM summaries_done s WHERE s.game_id=g.game_id) ORDER BY g.date_utc DESC")]
+            "SELECT * FROM games WHERE completed=1 AND (home=? OR away=?) ORDER BY date_utc DESC LIMIT ?", (team, team, n))]
+
+    def summaries_done(self):
+        return {r["game_id"]: r["n_players"] for r in self.conn.execute("SELECT game_id, n_players FROM summaries_done")}
+
+    def leagues_without_lineups(self, min_tried=6):
+        """Competitions where ESPN has returned no line-ups at all after several tries; their summaries are skipped."""
+        rows = self.conn.execute("""SELECT g.league, COUNT(*) AS n, SUM(CASE WHEN s.n_players>0 THEN 1 ELSE 0 END) AS ok
+                                    FROM summaries_done s JOIN games g ON g.game_id=s.game_id GROUP BY g.league""")
+        return {r["league"] for r in rows if r["n"] >= min_tried and not r["ok"]}
+
+    def prune_games(self, before_et):
+        """Drop results older than the look-back window (and their stats), keeping graded-pick history intact."""
+        ids = "SELECT game_id FROM games WHERE date_et<? AND game_id NOT IN (SELECT game_id FROM picks)"
+        for tbl in ("team_game_stats", "player_game_stats", "summaries_done", "reference_odds", "pm_latest", "odds_latest", "pred_latest"):
+            self.conn.execute(f"DELETE FROM {tbl} WHERE game_id IN ({ids})", (before_et,))
+        self.conn.execute("DELETE FROM games WHERE date_et<? AND game_id NOT IN (SELECT game_id FROM picks)", (before_et,))
 
     def team_lines(self):
         """One row per team per finished 90-minute match, with the opponent's numbers alongside."""
@@ -173,63 +239,55 @@ class Store:
         r = self.conn.execute("SELECT * FROM reference_odds WHERE game_id=? ORDER BY fetched_at DESC LIMIT 1", (game_id,)).fetchone()
         return dict(r) if r else None
 
-    def add_pm_markets(self, game_id, slug, markets):
+    def set_pm_markets(self, game_id, slug, markets):
+        """Replace the stored snapshot for a match (a market missing from the new one has been closed or delisted)."""
+        self.conn.execute("DELETE FROM pm_latest WHERE game_id=?", (game_id,))
         for m in markets:
-            self._ins("pm_markets", {"game_id": game_id, "event_slug": slug, "market_id": m["market_id"], "market_type": m["market_type"],
-                                     "sel": m.get("sel"), "line": m.get("line"), "outcomes": json.dumps(m["outcomes"]),
-                                     "prices": json.dumps(m["prices"]), "liquidity": m.get("liquidity"), "bid_ask": m.get("bid_ask"),
-                                     "question": m.get("question")})
+            self._ins("pm_latest", {"market_id": m["market_id"], "game_id": game_id, "event_slug": slug, "market_type": m["market_type"],
+                                    "sel": m.get("sel"), "line": m.get("line"), "outcomes": json.dumps(m["outcomes"]),
+                                    "prices": json.dumps(m["prices"]), "liquidity": m.get("liquidity"), "bid_ask": m.get("bid_ask"),
+                                    "question": m.get("question")})
 
     def latest_pm_markets(self, game_id):
-        rows = [dict(r) for r in self.conn.execute("SELECT * FROM pm_markets WHERE game_id=? ORDER BY fetched_at DESC", (game_id,))]
-        if not rows:
-            return []
-        # only the newest snapshot: a market missing from it has been closed or delisted
-        newest = rows[0]["fetched_at"][:16]
-        seen, out = set(), []
-        for r in rows:
-            if r["market_id"] in seen or r["fetched_at"][:16] < newest:
-                continue
-            seen.add(r["market_id"])
+        out = []
+        for r in self.conn.execute("SELECT * FROM pm_latest WHERE game_id=?", (game_id,)):
+            r = dict(r)
             r["outcomes"], r["prices"] = json.loads(r["outcomes"]), [float(p) for p in json.loads(r["prices"])]
             out.append(r)
         return out
 
-    def add_quotes(self, quotes):
+    def games_with_markets(self):
+        return {r[0] for r in self.conn.execute("SELECT DISTINCT game_id FROM pm_latest")}
+
+    def set_quotes(self, game_id, book, quotes):
         ts = now_iso()
-        for q in quotes:
-            self.conn.execute("INSERT OR REPLACE INTO book_odds VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                              (q.game_id, q.book, q.market, q.side, q.line, q.player or "", q.team, q.price, q.liquidity, q.note, ts))
+        self.conn.execute("DELETE FROM odds_latest WHERE game_id=? AND book=?", (game_id, book))
+        self.conn.executemany("INSERT OR REPLACE INTO odds_latest VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                              [(q.game_id, q.book, q.market, q.side, _line_key(q.line), q.player or "", q.line, q.team, q.price,
+                                q.liquidity, q.note, ts) for q in quotes])
 
     def latest_quotes(self, game_id, exclude_book=None):
-        rows = self.conn.execute("SELECT * FROM book_odds WHERE game_id=? ORDER BY fetched_at DESC", (game_id,)).fetchall()
-        seen, out = set(), []
-        for r in rows:
-            k = (r["book"], r["market"], r["side"], r["line"], r["player"])
-            if k in seen or r["book"] == exclude_book:
+        out = []
+        for r in self.conn.execute("SELECT * FROM odds_latest WHERE game_id=?", (game_id,)):
+            if r["book"] == exclude_book:
                 continue
-            seen.add(k)
             out.append(Quote(r["game_id"], r["book"], r["market"], r["side"], r["price"], line=r["line"], player=r["player"] or None,
                              team=r["team"], liquidity=r["liquidity"], note=r["note"], ts=r["fetched_at"]))
         return out
 
-    def closing_quote(self, game_id, book, market, side, line, player, kickoff_utc):
-        """Last stored price for that exact selection before kick-off (as implied probability), or None."""
-        r = self.conn.execute(
-            """SELECT price FROM book_odds WHERE game_id=? AND book=? AND market=? AND side=? AND player=?
-               AND ((line IS NULL AND ? IS NULL) OR line=?) AND fetched_at<=? ORDER BY fetched_at DESC LIMIT 1""",
-            (game_id, book, market, side, player or "", line, line, (kickoff_utc or "9999")[:16].replace("Z", "") + ":00+00:00")).fetchone()
+    def closing_quote(self, game_id, book, market, side, line, player):
+        """The last price stored for that exact selection (nothing is stored after kick-off), as implied probability."""
+        r = self.conn.execute("SELECT price FROM odds_latest WHERE game_id=? AND book=? AND market=? AND side=? AND line_key=? AND player=?",
+                              (game_id, book, market, side, _line_key(line), player or "")).fetchone()
         return (1.0 / r["price"]) if r and r["price"] else None
 
-    def prune_odds(self, keep_days=21):
-        cutoff = datetime.now(timezone.utc).timestamp() - keep_days * 86400
-        iso = datetime.fromtimestamp(cutoff, timezone.utc).isoformat(timespec="seconds")
-        for t in ("book_odds", "pm_markets"):
-            self.conn.execute(f"DELETE FROM {t} WHERE fetched_at<? AND game_id IN (SELECT game_id FROM games WHERE completed=1)", (iso,))
+    def prune_reference(self):
+        self.conn.execute("""DELETE FROM reference_odds WHERE fetched_at < (SELECT MAX(r2.fetched_at) FROM reference_odds r2
+                             WHERE r2.game_id=reference_odds.game_id AND r2.provider=reference_odds.provider)""")
 
     # -- predictions and picks -------------------------------------------------
     def add_prediction(self, game_id, pred, inputs):
-        self.conn.execute("INSERT OR REPLACE INTO predictions VALUES (?,?,?,?,?,?,?,?)",
+        self.conn.execute("INSERT OR REPLACE INTO pred_latest VALUES (?,?,?,?,?,?,?,?)",
                           (game_id, pred["exp_home"], pred["exp_away"], pred["p_home"], pred["p_draw"], pred["p_away"], json.dumps(inputs), now_iso()))
 
     def add_pick(self, p):
